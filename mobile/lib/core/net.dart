@@ -56,9 +56,12 @@ Future<bool> hasInternet() async {
   }
 }
 
-/// Asked through the engine's local listener, because this app itself is outside the VPN.
+/// True while Android's own IKEv2 is up: it carries this app's traffic too.
+bool systemRoute = false;
+
+/// Asked through the engine's local listener, because this app itself is outside the engine's VPN.
 Future<String> publicIp() async {
-  final client = HttpClient()..findProxy = (_) => 'PROXY 127.0.0.1:$probePort';
+  final client = HttpClient()..findProxy = (_) => systemRoute ? 'DIRECT' : 'PROXY 127.0.0.1:$probePort';
   try {
     final req = await client.getUrl(Uri.parse('https://api.ipify.org'));
     final res = await req.close().timeout(const Duration(seconds: 10));

@@ -11,7 +11,6 @@ import flet as ft
 import last_location
 from accounts import Account, Settings, Vault
 from config_builder import PROBE_PORT
-from engine import ConnectTarget
 from net_utils import public_ip_via_tunnel
 from paths import DOMAIN_CACHE
 from platform_utils import tun_counters
@@ -272,7 +271,7 @@ class MultiAccountMixin:
             self.set_state("connecting", f"Switching to {sess.username}…\n{label}")
             moved = True
             try:
-                await asyncio.to_thread(self.engine.start, ConnectTarget(label, dc.tunnel_hostnames, creds))
+                await asyncio.to_thread(self.engine.start, self.make_target(label, dc, sess, creds))
                 if mine != self.attempt:
                     if self.state == "idle":
                         await asyncio.to_thread(self.engine.stop)

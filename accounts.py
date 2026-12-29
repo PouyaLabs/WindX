@@ -107,7 +107,7 @@ class Vault:
         return added
 
 
-DEFAULT_SETTINGS = {"net_mode": "auto", "last_mode": "plain", "dark": True, "warn_mb": 500, "cli_folder": r"C:\Program Files\Windscribe"}
+DEFAULT_SETTINGS = {"protocol": "", "net_mode": "auto", "last_mode": "plain", "dark": True, "warn_mb": 500, "cli_folder": r"C:\Program Files\Windscribe"}
 
 
 class Settings(dict):

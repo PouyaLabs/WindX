@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import re
 import socket
 import ssl
 import struct
@@ -61,6 +62,8 @@ _doh_blocked = float("-inf")  # when no resolver answered, so they aren't waited
 
 def lookup(host: str) -> Optional[str]:
     """Encrypted DNS first; the system resolver only if none answers."""
+    if re.fullmatch(r"[0-9.]+", host):  # already an address
+        return host
     known = _cache.get(host)
     if known and time.monotonic() - known[1] < 600:
         return known[0]
@@ -160,7 +163,7 @@ def _serve(client: socket.socket, mode: str, resolve) -> None:
         client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
         hello = _read(client, 5)
         hello += _read(client, struct.unpack(">H", hello[3:5])[0])
-        for i, piece in enumerate(split_hello(hello, host, mode)):
+        for i, piece in enumerate(split_hello(hello, sni_of.get(host, host), mode)):
             if i:
                 time.sleep(0.05)
             upstream.sendall(piece)
@@ -177,6 +180,7 @@ def _serve(client: socket.socket, mode: str, resolve) -> None:
 
 
 _ports: dict = {}
+sni_of: dict = {}  # address -> server name, for connections made to an address
 _lock = threading.Lock()
 
 

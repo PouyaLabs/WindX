@@ -20,6 +20,11 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val installAction = "com.windbro.INSTALL_STATUS"
+    private val ike by lazy { Ikev2(this) }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!ike.onActivityResult(requestCode, resultCode)) super.onActivityResult(requestCode, resultCode, data)
+    }
 
     // Android answers the install request here; the person always confirms it on screen
     private val installStatus = object : BroadcastReceiver() {
@@ -78,6 +83,19 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "windbro/native")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "ikeSupported" -> result.success(ike.supported())
+                    "ikeStart" -> if (Build.VERSION.SDK_INT >= 30) {
+                        ike.start(call.argument<String>("server")!!, call.argument<String>("user")!!,
+                            call.argument<String>("password")!!, result)
+                    } else {
+                        result.error("ikev2", "IKEv2 needs Android 11 or newer.", null)
+                    }
+                    "ikeStop" -> {
+                        ike.stop()
+                        result.success(null)
+                    }
+                    "ikeUp" -> result.success(ike.up())
+                    "ikeBytes" -> result.success(ike.bytes())
                     "packageName" -> result.success(packageName)
                     "abi" -> result.success(Build.SUPPORTED_ABIS.first())
                     "cacheDir" -> result.success(cacheDir.absolutePath)

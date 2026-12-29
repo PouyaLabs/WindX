@@ -69,6 +69,7 @@ DateTime? _dohBlocked; // no resolver answered at this time, so don't wait for t
 
 /// Encrypted DNS first; the system resolver only if none answers.
 Future<String?> lookup(String host) async {
+  if (InternetAddress.tryParse(host) != null) return host; // already an address
   final known = _cache[host];
   if (known != null && DateTime.now().difference(known.$2).inMinutes < 10) return known.$1;
 

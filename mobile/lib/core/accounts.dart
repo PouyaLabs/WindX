@@ -63,6 +63,7 @@ class Store {
   String? lastCountry;
   int? lastServer;
   String netMode = 'auto', lastMode = 'plain';
+  String protocol = ''; // chosen by the automatic test; empty until it has run
 
   Future<void> load() async {
     try {
@@ -77,6 +78,7 @@ class Store {
       lastCountry = j['lastCountry'] as String?;
       netMode = j['netMode'] as String? ?? 'auto';
       lastMode = j['lastMode'] as String? ?? 'plain';
+      protocol = j['protocol'] as String? ?? '';
       dark = j['dark'] != false;
       lastServer = (j['lastServer'] as num?)?.toInt();
     } catch (_) {
@@ -94,8 +96,18 @@ class Store {
         'lastCountry': lastCountry,
         'netMode': netMode,
         'lastMode': lastMode,
+        'protocol': protocol,
         'lastServer': lastServer,
       }));
+
+  /// One WireGuard key per Windscribe account, kept: an account has only a few key slots.
+  Future<Map<String, String>> wgKeys(String user, Map<String, String> Function() make) async {
+    final raw = await _storage.read(key: 'wg_$user');
+    if (raw != null) return (jsonDecode(raw) as Map).cast<String, String>();
+    final keys = make();
+    await _storage.write(key: 'wg_$user', value: jsonEncode(keys));
+    return keys;
+  }
 
   /// What is needed to show and connect an account while the API can't be reached.
   Future<void> writeCache(String id, Map<String, Object?> data) =>

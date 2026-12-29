@@ -9,7 +9,7 @@ import webbrowser
 import flet as ft
 
 from captcha import show_captcha
-from engine import ConnectTarget, Engine, reset_network
+from engine import Engine, reset_network
 from fetch_engine import VERSION, download_engine
 import netfix
 from net_utils import best_latency_async, intercepted, public_ip_via_tunnel
@@ -25,6 +25,7 @@ import last_location
 from windscribe_api import ApiError, NetworkError, ProxyCreds, WindscribeApi
 from multi_account import MultiAccountMixin
 from arm_ui import ArmScreensMixin
+from protocol_ui import ProtocolMixin
 
 log = logging.getLogger("ui")
 ACTIVE = ("connecting", "connected", "reconnecting")
@@ -45,7 +46,7 @@ def fmt_speed(bps: float) -> str:
     return f"{bps:.1f} GB/s"
 
 
-class App(MultiAccountMixin, ArmScreensMixin):
+class App(MultiAccountMixin, ArmScreensMixin, ProtocolMixin):
     def __init__(self, page: ft.Page) -> None:
         self.page = page
         self.q: queue.Queue = queue.Queue()  # messages from the engine and tray threads
@@ -68,6 +69,7 @@ class App(MultiAccountMixin, ArmScreensMixin):
         self.updating = False
 
         self.init_accounts()
+        self.init_protocols()
         page.title = APP_NAME
         page.window.width, page.window.height = 400, 780
         page.window.resizable = page.window.maximizable = False
@@ -230,6 +232,7 @@ class App(MultiAccountMixin, ArmScreensMixin):
         mode = ft.Dropdown(value=self.settings["net_mode"], width=170, dense=True, border_color=LINE,
                            options=[ft.DropdownOption(key=k, text=v) for k, v in netfix.LABELS.items()],
                            on_select=self.set_net_mode)
+        self.protocol_text = muted(self.protocol_label(), 11)
         items = [
             heading("Settings"),
             card(ft.Column([self.profile_name, self.profile_data], spacing=2)),
@@ -240,6 +243,9 @@ class App(MultiAccountMixin, ArmScreensMixin):
             card(ft.Row([ft.Icon(ft.Icons.SHIELD_OUTLINED),
                          ft.Column([ft.Text("Anti-filtering"), muted("For mobile data", 11)],
                                    spacing=0, expand=True), mode])),
+            card(ft.Row([ft.Icon(ft.Icons.SWAP_HORIZ),
+                         ft.Column([ft.Text("Protocol (automatic)"), self.protocol_text], spacing=0, expand=True),
+                         ft.TextButton("Test again", on_click=self.retest_clicked)])),
             row(ft.Icons.NETWORK_CHECK, "Network test", self.network_test),
             row(ft.Icons.FOLDER_OUTLINED, "Open log folder", self.open_logs),
         ]
@@ -249,7 +255,7 @@ class App(MultiAccountMixin, ArmScreensMixin):
         items += [
             row(ft.Icons.LOGOUT, "Sign out", self.confirm_sign_out, BAD),
             card(ft.Row([ft.Text(f"Version {APP_VERSION}", expand=True), self.check_btn])),
-            muted("Only TCP goes through the connection: games and calls (UDP) are blocked while connected.",
+            muted("With the HTTPS proxy protocol only TCP is carried: games and calls (UDP) are blocked.",
                   11, text_align=ft.TextAlign.CENTER),
         ]
         self.settings_screen = ft.Column(items, horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
@@ -616,15 +622,18 @@ class App(MultiAccountMixin, ArmScreensMixin):
             self.set_state("idle")
             await asyncio.to_thread(self.engine.stop)
             return
-        if not self.selected or self.downloading:
+        if not self.selected or self.downloading or self.testing:
             return
+        if not self.settings["protocol"] and ENGINE_EXE.is_file() and self.state not in ACTIVE:
+            if not await self.choose_protocol():
+                return
         self.attempt += 1
         mine, label = self.attempt, self.label()
         self.active = label
         country, dc_id = self.country, self.selected.id  # the selection can change while connecting
         self.set_state("connecting", label)
         self.stop_scan()
-        target = ConnectTarget(label, self.selected.tunnel_hostnames, self.creds)
+        target = self.make_target(label, self.selected, self.sess, self.creds)
         self.engine.mode_setting, self.engine.mode = self.settings["net_mode"], self.settings["last_mode"]
         try:
             await asyncio.to_thread(self.engine.start, target)
@@ -638,11 +647,11 @@ class App(MultiAccountMixin, ArmScreensMixin):
                 self.settings.put("last_mode", self.engine.mode)
                 self.linked = (country, dc_id)
                 self.check_now.set()
-                self.set_state("connected", f"{label}\nPublic IP: {ip}")
+                self.set_state("connected", f"{label}\n{self.protocol_label()}  ·  {ip}")
         except Exception as e:  # noqa: BLE001
             log.exception("Connection failed")
             if mine == self.attempt:
-                if not WINDOWS:  # one try per password prompt: move on to the next mode
+                if not WINDOWS and target.make_tunnel is None:  # one try per password prompt: move on to the next mode
                     following = netfix.MODES[(netfix.MODES.index(self.engine.mode) + 1) % len(netfix.MODES)]
                     self.settings.put("last_mode", following)
                 await asyncio.to_thread(self.engine.stop)  # never leave a half-working tunnel

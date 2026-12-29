@@ -30,13 +30,35 @@ def parent_domain(host: str) -> str:
     return ".".join(labels[-2:]) if len(labels) > 2 else host.strip(".")
 
 
+def build_test_config(tunnels: list, log_path: str) -> dict:
+    """For the protocol test: [(Tunnel, local port)], each listener going through its own tunnel."""
+    endpoints, outbounds, inbounds, servers, rules = [], [], [], [], []
+    for i, (tunnel, port) in enumerate(tunnels):
+        tag, listen = f"t-{i}", f"in-{i}"
+        (endpoints if tunnel.endpoint else outbounds).append({**tunnel.config, "tag": tag})
+        inbounds.append({"type": "mixed", "tag": listen, "listen": "127.0.0.1", "listen_port": port})
+        if tunnel.endpoint:  # names are looked up through the same tunnel
+            servers.append({"type": "https", "tag": f"dns-{i}", "server": "1.1.1.1", "detour": tag})
+            rules.append({"inbound": [listen], "action": "resolve", "server": f"dns-{i}", "strategy": "ipv4_only"})
+        rules.append({"inbound": [listen], "action": "route", "outbound": tag})
+    servers.append({"type": "local", "tag": "dns-local"})
+    outbounds.append({"type": "direct", "tag": "direct"})
+    return {
+        "log": {"level": "info", "timestamp": True, "output": log_path},
+        "dns": {"servers": servers, "final": "dns-local"},
+        "inbounds": inbounds, "endpoints": endpoints, "outbounds": outbounds,
+        "route": {"rules": rules, "auto_detect_interface": True, "default_domain_resolver": "dns-local"},
+    }
+
+
 def build_config(hosts: list, username: str, password: str, log_path: str,
-                 app_process_names: list, port: int = 443, mode: str = "plain") -> dict:
-    if not hosts:
+                 app_process_names: list, port: int = 443, mode: str = "plain", tunnel=None) -> dict:
+    """With [tunnel] (see protocols.py) traffic goes through it instead of the HTTPS proxy hosts."""
+    if not hosts and tunnel is None:
         raise ValueError("At least one proxy host is required.")
 
     outbounds, members = [], []
-    for i, h in enumerate(hosts):
+    for i, h in enumerate(hosts if tunnel is None else []):
         tag = PROXY_TAG if len(hosts) == 1 else f"ws-{i + 1}"
         members.append(tag)
         outbounds.append({
@@ -46,7 +68,7 @@ def build_config(hosts: list, username: str, password: str, log_path: str,
             "tls": {"enabled": True, "server_name": h.hostname, **TLS_OPTIONS[mode]},
             "connect_timeout": "8s",
         })
-    if len(hosts) > 1:
+    if tunnel is None and len(hosts) > 1:
         # failover between the data center's hosts; nothing here ever falls back to "direct"
         outbounds.append({
             "type": "urltest", "tag": PROXY_TAG, "outbounds": members,
@@ -56,7 +78,9 @@ def build_config(hosts: list, username: str, password: str, log_path: str,
         })
     outbounds.append({"type": "direct", "tag": "direct"})
 
-    real_dns = sorted({parent_domain(h.hostname) for h in hosts} | set(ALWAYS_REAL_DNS))
+    if tunnel is not None and not tunnel.endpoint:
+        outbounds.insert(0, {**tunnel.config, "tag": PROXY_TAG})
+    real_dns = sorted({parent_domain(h.hostname) for h in (hosts if tunnel is None else [])} | set(ALWAYS_REAL_DNS))
     dns_rules = [
         {"query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR"},   # IPv4-only answers
         {"domain_suffix": real_dns, "action": "route", "server": "dns-remote"},
@@ -76,6 +100,12 @@ def build_config(hosts: list, username: str, password: str, log_path: str,
         # no_drop: otherwise after 50 refusals sing-box drops silently and QUIC apps stall
         {"network": "udp", "action": "reject", "no_drop": True},
     ]
+
+    if tunnel is not None:
+        if tunnel.carries_udp:
+            rules.pop()  # the UDP refusal: these protocols carry UDP too
+        if tunnel.endpoint:  # a tunnel needs addresses, not names
+            rules.insert(3, {"action": "resolve", "server": "dns-remote", "strategy": "ipv4_only"})
 
     config = {
         "log": {"level": "info", "timestamp": True, "output": log_path},
@@ -103,6 +133,11 @@ def build_config(hosts: list, username: str, password: str, log_path: str,
         },
         "experimental": {"cache_file": {"enabled": True, "path": str(CACHE_DB), "store_fakeip": True}},
     }
+    if tunnel is not None:
+        if tunnel.endpoint:
+            config["endpoints"] = [{**tunnel.config, "tag": PROXY_TAG}]
+        if tunnel.relay:  # the app's own connection to this server must never enter the tunnel
+            config["inbounds"][0]["route_exclude_address"] = [f"{tunnel.server_ip}/32"]
     if sys.platform == "darwin":
         del config["inbounds"][0]["interface_name"]  # must be utunN
     return config

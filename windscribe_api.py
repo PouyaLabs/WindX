@@ -268,8 +268,45 @@ class WindscribeApi:
             path += "?alc=" + ",".join(session.alc)
         return parse_server_list(self._call("GET", lambda _t: path, None, assets=True))
 
+    # --- what the VPN protocols need (the requests of the official apps) ---
+    def get_node_list(self, session: Session):
+        """The server list with each server's addresses and keys."""
+        if not session.loc_hash:
+            raise ApiError("No loc_hash in session; sign in again.")
+        path = f"serverlist/mob-v2/{1 if session.is_premium else 0}/{session.loc_hash}"
+        if session.alc:
+            path += "?alc=" + ",".join(session.alc)
+        return self._call("GET", lambda _t: path, None, assets=True)
+
+    def get_port_map(self, session_auth_hash: str):
+        return self._vpn("GET", "PortMap", {"version": "5"}, session_auth_hash)
+
+    def get_openvpn_profile(self, session_auth_hash: str) -> str:
+        return self._vpn("GET", "ServerConfigs", {"ovpn_version": "2.6"}, session_auth_hash, raw=True)
+
+    def get_openvpn_credentials(self, session_auth_hash: str) -> ProxyCreds:
+        return parse_creds(self._vpn("GET", "ServerCredentials", {"type": "openvpn"}, session_auth_hash))
+
+    def get_ikev2_credentials(self, session_auth_hash: str) -> ProxyCreds:
+        return parse_creds(self._vpn("GET", "ServerCredentials", {"type": "ikev2"}, session_auth_hash))
+
+    def wg_init(self, session_auth_hash: str, public_key: str, device_id: str) -> dict:
+        form = {"wg_pubkey": public_key, "device_id": device_id}
+        data = self._vpn("POST", "WgConfigs/init", form, session_auth_hash)
+        return data if isinstance(data, dict) else {}
+
+    def wg_connect(self, session_auth_hash: str, public_key: str, hostname: str, device_id: str):
+        form = {"wg_pubkey": public_key, "hostname": hostname, "device_id": device_id, "wg_ttl": "3600"}
+        return self._vpn("POST", "WgConfigs/connect", form, session_auth_hash)
+
+    def _vpn(self, method, path, params, token, raw=False):
+        query = params if method == "GET" else None
+        body = params if method == "POST" else None
+        return self._call(method, lambda t: signed_path(path, t, True, query), body, bearer=token,
+                          raw=raw, form=True)
+
     # --- transport ---
-    def _call(self, method, path_factory, body, bearer=None, assets=False):
+    def _call(self, method, path_factory, body, bearer=None, assets=False, raw=False, form=False):
         candidates = []
         if self.working_domain:
             candidates.append(self.working_domain)
@@ -277,7 +314,7 @@ class WindscribeApi:
         last: Optional[Exception] = None
         for domain in candidates:
             try:
-                return self._send_once(domain, method, path_factory, body, bearer, assets)
+                return self._send_once(domain, method, path_factory, body, bearer, assets, raw, form)
             except ApiError:
                 raise  # the API answered: don't retry elsewhere
             except (OSError, ValueError) as e:
@@ -285,19 +322,22 @@ class WindscribeApi:
         try:
             dyn = self._resolve_dynamic_domain()
             if dyn and dyn not in candidates:
-                return self._send_once(dyn, method, path_factory, body, bearer, assets)
+                return self._send_once(dyn, method, path_factory, body, bearer, assets, raw, form)
         except ApiError:
             raise
         except (OSError, ValueError) as e:
             last = e
         raise NetworkError(f"Can't reach the Windscribe API (all domains failed): {last}")
 
-    def _send_once(self, domain, method, path_factory, body, bearer, assets):
+    def _send_once(self, domain, method, path_factory, body, bearer, assets, raw=False, form=False):
         host = ("assets." if assets else "api.") + domain
         url = f"https://{host}/{path_factory(int(self._clock()))}"
         headers = {"User-Agent": USER_AGENT}
         data = None
-        if body is not None:
+        if body is not None and form:
+            data = urllib.parse.urlencode(body).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        elif body is not None:
             data = json.dumps(body, separators=(",", ":")).encode()
             headers["Content-Type"] = "text/plain;charset=UTF-8"  # the extension sends no explicit type
         if bearer:
@@ -308,6 +348,8 @@ class WindscribeApi:
                 status, text = resp.status, resp.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             status, text = e.code, e.read().decode("utf-8", "replace")
+        if raw and status < 400 and not text.lstrip().startswith("{"):
+            return text
         try:
             parsed = json.loads(text)
         except ValueError:

@@ -8,6 +8,7 @@ import 'accounts_page.dart';
 import 'home_page.dart';
 import 'servers_page.dart';
 import 'settings_page.dart';
+import 'test_dialog.dart';
 
 class Shell extends StatefulWidget {
   const Shell({super.key, required this.app});
@@ -23,15 +24,33 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     widget.app.onLowData = _lowData;
+    widget.app.onProtocolTest = _protocolTest;
   }
 
   @override
   void dispose() {
     widget.app.onLowData = null;
+    widget.app.onProtocolTest = null;
     super.dispose();
   }
 
   void _go(int tab) => setState(() => _tab = tab);
+
+  /// Open for as long as the test runs, then closed (only this dialog, whatever lies over it).
+  void _protocolTest() {
+    final app = widget.app;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
+        context: context, barrierDismissible: false, builder: (_) => TestDialog(app: app));
+    void close() {
+      if (app.testState.value != null) return;
+      app.testState.removeListener(close);
+      if (route.isActive) navigator.removeRoute(route);
+    }
+
+    app.testState.addListener(close);
+    navigator.push(route);
+  }
 
   void _lowData(String text) {
     showDialog<void>(

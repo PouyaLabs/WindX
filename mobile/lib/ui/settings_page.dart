@@ -93,6 +93,16 @@ class SettingsPage extends StatelessWidget {
           Panel(
             padding: 4,
             child: ListTile(
+              leading: const Icon(Icons.swap_horiz_rounded),
+              title: const Text('Protocol (automatic)'),
+              subtitle: Text(app.protocolLabel),
+              trailing: TextButton(
+                  onPressed: () => app.chooseProtocol(first: false), child: const Text('Test again')),
+            ),
+          ),
+          Panel(
+            padding: 4,
+            child: ListTile(
               leading: const Icon(Icons.system_update_rounded),
               title: const Text('Version $appVersion'),
               subtitle: const Text('Check for a newer one'),
@@ -112,7 +122,7 @@ class SettingsPage extends StatelessWidget {
               onTap: () => _confirmSignOut(context),
             ),
           ),
-          Text('Only TCP goes through the connection: games and calls (UDP) are blocked.',
+          Text('With the HTTPS proxy protocol only TCP is carried: games and calls (UDP) are blocked.',
               textAlign: TextAlign.center, style: Theme.of(context).textTheme.bodySmall),
         ]),
       );

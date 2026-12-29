@@ -55,10 +55,14 @@ def best_latency(hostnames: list) -> Optional[int]:
     return min(vals) if vals else None
 
 
+system_route = False  # True while Windows' own IKEv2 carries everything, this app included
+
+
 def public_ip_via_tunnel(timeout: float = 10.0) -> str:
     """This app's own traffic goes direct, so the check goes through the engine's local probe listener."""
     proxy = f"http://127.0.0.1:{PROBE_PORT}"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    proxies = {} if system_route else {"http": proxy, "https": proxy}
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler(proxies))
     with opener.open("https://api.ipify.org", timeout=timeout) as r:
         return r.read().decode().strip()
 
