@@ -1272,6 +1272,8 @@ sub("lib/ui/home_page.dart", r'''                Text(app.network.isEmpty ? 'Net
 (M / "lib/core/resolve.dart").write_text(r"""import 'dart:convert';
 import 'dart:io';
 
+import 'netfix.dart';
+
 typedef Host = ({String hostname, String address});
 
 // 10.10.34.x is the block page that filtered DNS answers with
@@ -1282,9 +1284,14 @@ Future<String> _system(String host) async {
   return list.map((a) => a.address).firstWhere(_good, orElse: () => '');
 }
 
-Future<String> _doh(String url) async {
+Future<String> _doh(String url, [String split = '']) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
   try {
+    if (split.isNotEmpty) {
+      // cut the TLS hello into pieces so the filter cannot read the server name
+      final port = await fragmentPort(split);
+      client.findProxy = (_) => 'PROXY 127.0.0.1:$port';
+    }
     final req = await client.getUrl(Uri.parse(url));
     req.headers.set('accept', 'application/dns-json');
     final res = await req.close().timeout(const Duration(seconds: 5));
@@ -1315,6 +1322,12 @@ Future<List<Host>> wxResolve(List<String> names, Map<String, dynamic> opts,
         () => _system(name),
         () => _doh('https://8.8.8.8/resolve?name=$name&type=A'),
         () => _doh('https://1.1.1.1/dns-query?name=$name&type=A'),
+        for (final split in ['both', 'record', 'tcp'])
+          for (final url in [
+            'https://dns.google/resolve?name=$name&type=A',
+            'https://cloudflare-dns.com/dns-query?name=$name&type=A',
+          ])
+            () => _doh(url, split),
       ]) {
         try {
           ip = await way();
