@@ -1338,7 +1338,7 @@ sub("lib/engine.dart", "var hosts = await resolveHosts(hostnames);",
 sub(C, "    final o = store.opts;\n", "    final o = store.opts;\n    o['ipCache'] ??= <String, dynamic>{};\n")
 
 # --- app version: raise this for every new release ---
-VERSION = "2.2.0"
+VERSION = "1.2.0"
 _a, _b, _c = (int(n) for n in VERSION.split("."))
 CODE = _a * 10000 + _b * 100 + _c
 _hits = 0
