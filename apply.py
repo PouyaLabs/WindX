@@ -1272,4 +1272,27 @@ sub("lib/ui/home_page.dart", r'''                Text(app.network.isEmpty ? 'Net
                   Text(app.netDetail,
                       overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.grey)),''')
 
+# --- app version: raise this for every new release ---
+VERSION = "1.0.0"
+_a, _b, _c = (int(n) for n in VERSION.split("."))
+CODE = _a * 10000 + _b * 100 + _c
+_hits = 0
+for p in (M / "lib").rglob("*.dart"):
+    s = p.read_text(encoding="utf-8")
+    t, n = re.subn(r"""String\.fromEnvironment\(\s*(['"])[A-Za-z_]*(?i:version)[A-Za-z_]*\1[^()]*\)""", f"'{VERSION}'", s)
+    if n:
+        p.write_text(t, encoding="utf-8")
+        _hits += n
+if not _hits:
+    print("WARNING: version text not found in mobile/lib, lines that mention it:")
+    for p in (M / "lib").rglob("*.dart"):
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if "version" in line.lower():
+                print(f"{p.relative_to(M)}:{i}: {line.strip()}")
+with open(M / "tool/patch_android.py", "a", encoding="utf-8") as f:
+    f.write(f"""
+sub(gradle, r'versionCode\\s*=\\s*[^\\n]*', 'versionCode = {CODE}')
+sub(gradle, r'versionName\\s*=\\s*[^\\n]*', 'versionName = "{VERSION}"')
+""")
+
 print("Wind X changes applied")
