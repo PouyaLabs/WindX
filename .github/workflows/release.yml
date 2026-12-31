@@ -113,6 +113,7 @@ jobs:
       - name: Apply settings
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then echo "$KEYSTORE_BASE64" | base64 -d > android/release.jks; fi
+          python3 ../apply.py
           python3 tool/patch_android.py
 
       - run: flutter pub get
