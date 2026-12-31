@@ -1021,10 +1021,6 @@ for f, old, new in [
     ("tool/MainActivity.kt", '"com.windbro.INSTALL_STATUS"', '"com.windx.vpn.INSTALL_STATUS"'),
 ]:
     sub(f, old, new)
-with open(M / "tool/patch_android.py", "a", encoding="utf-8") as f:
-    f.write("""
-sub(gradle, r'applicationId\\s*=\\s*"[^"]*"', 'applicationId = "com.windx.vpn"')
-""")
 sub(X, "                    _field(app, 'sni', 'Custom SNI (empty = normal)'),\n                    _field(app, 'ip', 'Clean server IP (empty = automatic)'),\n", "")
 
 H2 = "lib/ui/home_page.dart"
@@ -1272,8 +1268,77 @@ sub("lib/ui/home_page.dart", r'''                Text(app.network.isEmpty ? 'Net
                   Text(app.netDetail,
                       overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.grey)),''')
 
+# --- mobile data: fall back to other DNS servers, then to the last addresses that resolved ---
+(M / "lib/core/resolve.dart").write_text(r"""import 'dart:convert';
+import 'dart:io';
+
+typedef Host = ({String hostname, String address});
+
+// 10.10.34.x is the block page that filtered DNS answers with
+bool _good(String ip) => ip.isNotEmpty && !ip.startsWith('10.10.34.') && ip != '0.0.0.0';
+
+Future<String> _system(String host) async {
+  final list = await InternetAddress.lookup(host).timeout(const Duration(seconds: 5));
+  return list.map((a) => a.address).firstWhere(_good, orElse: () => '');
+}
+
+Future<String> _doh(String url) async {
+  final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+  try {
+    final req = await client.getUrl(Uri.parse(url));
+    req.headers.set('accept', 'application/dns-json');
+    final res = await req.close().timeout(const Duration(seconds: 5));
+    final body = await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 5));
+    for (final a in (jsonDecode(body)['Answer'] as List?) ?? const []) {
+      if (a['type'] == 1 && _good('${a['data']}')) return '${a['data']}';
+    }
+    return '';
+  } finally {
+    client.close(force: true);
+  }
+}
+
+Future<List<Host>> wxResolve(List<String> names, Map<String, dynamic> opts,
+    Future<List<Host>> Function() primary) async {
+  final cache = (opts['ipCache'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+  var found = <Host>[];
+  Object? error;
+  try {
+    found = [for (final h in await primary()) if (_good(h.address)) h];
+  } catch (e) {
+    error = e;
+  }
+  if (found.isEmpty) {
+    for (final name in names) {
+      var ip = '';
+      for (final way in [
+        () => _system(name),
+        () => _doh('https://8.8.8.8/resolve?name=$name&type=A'),
+        () => _doh('https://1.1.1.1/dns-query?name=$name&type=A'),
+      ]) {
+        try {
+          ip = await way();
+        } catch (_) {}
+        if (ip.isNotEmpty) break;
+      }
+      if (ip.isEmpty) ip = '${cache[name] ?? ''}';
+      if (ip.isNotEmpty) found.add((hostname: name, address: ip));
+    }
+  }
+  if (found.isEmpty) throw error ?? const SocketException('Could not look up any server for this location');
+  for (final h in found) {
+    cache[h.hostname] = h.address;
+  }
+  return found;
+}
+""", encoding="utf-8")
+sub("lib/engine.dart", "import 'core/netfix.dart';", "import 'core/netfix.dart';\nimport 'core/resolve.dart';")
+sub("lib/engine.dart", "var hosts = await resolveHosts(hostnames);",
+    "var hosts = await wxResolve(hostnames, opts, () => resolveHosts(hostnames));")
+sub(C, "    final o = store.opts;\n", "    final o = store.opts;\n    o['ipCache'] ??= <String, dynamic>{};\n")
+
 # --- app version: raise this for every new release ---
-VERSION = "1.0.0"
+VERSION = "2.2.0"
 _a, _b, _c = (int(n) for n in VERSION.split("."))
 CODE = _a * 10000 + _b * 100 + _c
 _hits = 0
