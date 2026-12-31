@@ -901,7 +901,10 @@ class _ConnectionState extends State<ConnectionPage> {
   }
 
   Future<void> _test() async {
-    setState(() => (_status, _ok) = ('Testing…', null));
+    setState(() {
+      _status = 'Testing…';
+      _ok = null;
+    });
     var result = 'Not working';
     var ok = false;
     try {
@@ -916,7 +919,12 @@ class _ConnectionState extends State<ConnectionPage> {
         (result, ok) = ('Server reachable', true);
       }
     } catch (_) {}
-    if (mounted) setState(() => (_status, _ok) = (result, ok));
+    if (mounted) {
+      setState(() {
+        _status = result;
+        _ok = ok;
+      });
+    }
   }
 
   Widget _card(List<Widget> children) => Card(
@@ -1067,4 +1075,201 @@ sub("lib/ui/theme.dart", "SizedBox(height: 32),", "")
 sub("lib/ui/theme.dart", "SizedBox(width: 120, child: LinearProgressIndicator()),", "")
 _x = M / "tool/res/values/windbro_icon.xml"
 _x.write_text(re.sub(r"#[0-9A-Fa-f]{6,8}", "#121B24", _x.read_text()))
+# --- in-app updates come from the Wind X releases ---
+# the address may be written out or built from a variable, so the whole repo part is replaced
+hits = 0
+for p in (M / "lib").rglob("*.dart"):
+    s = p.read_text(encoding="utf-8")
+    t, n = re.subn(r"/repos/[^'\"\n]*?/releases/latest", "/repos/PouyaLabs/WindX/releases/latest", s)
+    if n:
+        p.write_text(t, encoding="utf-8")
+        hits += n
+if not hits:
+    for p in (M / "lib").rglob("*.dart"):
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if "github" in line.lower() or "releases" in line:
+                print(f"{p.relative_to(M)}:{i}: {line.strip()}")
+assert hits, "update address not found, send the lines printed above"
+# --- the old name is replaced everywhere, including the update file name ---
+for folder in ("lib", "test"):
+    for p in (M / folder).rglob("*.dart"):
+        s = p.read_text(encoding="utf-8")
+        t = s.replace("WindBro-android-", "WindX-android-")
+        t = re.sub(r"(?<![A-Za-z0-9_])WindBro(?![A-Za-z0-9_-])", "Wind X", t)
+        if t != s:
+            p.write_text(t, encoding="utf-8")
+# --- open at once, "offline" only without a network, fixed network label ---
+sub("tool/MainActivity.kt", '"network" -> {', r'''"netinfo" -> {
+                        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                        var online = 0
+                        var vpn = 0
+                        var wifi = 0
+                        for (n in cm.allNetworks) {
+                            val c = cm.getNetworkCapabilities(n) ?: continue
+                            if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) {
+                                vpn = 1
+                            } else if (c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                                online = 1
+                                if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) wifi = 1
+                            }
+                        }
+                        result.success("$online$vpn$wifi")
+                    }
+                    "network" -> {''')
+sub("lib/engine.dart", "  Future<String> network() async =>", r'''  Future<String> netInfo() async => await _native.invokeMethod<String>('netinfo') ?? '100';
+  Future<String> network() async =>''')
+
+sub(C, r'''          offline = true;
+          await _apply(account, saved);
+          unawaited(() async {
+            try {
+              final fresh = await _open(account);
+              if (store.activeId == account.id) await _apply(account, fresh);
+              notifyListeners();
+            } catch (e) {
+              _log('refresh: $e');
+            }
+          }());
+''', r'''          offline = false;
+          await _apply(account, saved);
+          _wxRetry = () async {
+            if (store.activeId != account.id) {
+              _wxRetry = null;
+              return;
+            }
+            offline = false;
+            final fresh = await _open(account);
+            if (store.activeId == account.id) await _apply(account, fresh);
+            if (!offline) _wxRetry = null;
+          };
+          unawaited(_wxRefresh());
+''')
+
+sub(C, "    _health = Timer.periodic", r'''    Timer(const Duration(milliseconds: 500), () => unawaited(_wxWatch()));
+    Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_wxWatch()));
+    _health = Timer.periodic''')
+
+sub(C, "  Future<void> refreshServers() async {", r'''  Future<void> Function()? _wxRetry;
+  bool _wxOnline = true;
+  bool _wxRefreshing = false;
+  bool _wxWatching = false;
+  int _wxTick = 0;
+  int _wxWait = 30;
+  DateTime _wxNext = DateTime.now();
+  final _wxAsked = <String, DateTime>{};
+  String netTitle = 'Network';
+  String netDetail = '';
+
+  /// Brings the saved data up to date without making anyone wait.
+  Future<void> _wxRefresh() async {
+    final retry = _wxRetry;
+    if (retry == null || _wxRefreshing || DateTime.now().isBefore(_wxNext)) return;
+    _wxRefreshing = true;
+    try {
+      await retry();
+    } catch (e) {
+      _log('refresh: $e');
+    } finally {
+      _wxRefreshing = false;
+      _wxNext = DateTime.now().add(Duration(seconds: _wxWait));
+      if (_wxWait < 600) _wxWait *= 2;
+      offline = !_wxOnline;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _wxWatch() async {
+    if (_wxWatching) return;
+    _wxWatching = true;
+    try {
+      final info = await engine.netInfo();
+      final online = info[0] == '1';
+      if (online && !_wxOnline) {
+        _wxWait = 30;
+        _wxNext = DateTime.now();
+      }
+      _wxOnline = online;
+      if (offline == online) {
+        offline = !online;
+        notifyListeners();
+      }
+      if (online) unawaited(_wxRefresh());
+      // the label stays as it was before connecting
+      if (link != Link.idle) return;
+      if (_wxTick++ % 3 == 0) {
+        final here = await engine.network();
+        if (here.isNotEmpty && here != network) await useNetwork();
+      }
+      await _wxLabel(online, info[1] == '1', info[2] == '1');
+    } catch (e) {
+      _log('network watch: $e');
+    } finally {
+      _wxWatching = false;
+    }
+  }
+
+  Future<void> _wxLabel(bool online, bool vpn, bool wifi) async {
+    var title = 'No network';
+    var detail = '';
+    if (online && wifi) {
+      final name = network.startsWith('Wi-Fi: ') ? network.substring(7) : '';
+      title = name.isEmpty ? 'Wi-Fi' : name;
+      final saved = store.opts['isp'] as Map<String, dynamic>?;
+      detail = '${saved?[title] ?? ''}';
+      final asked = _wxAsked[title];
+      // another VPN would answer with its own provider, so ask only without one
+      if (!vpn && (asked == null || DateTime.now().difference(asked).inMinutes >= (detail.isEmpty ? 1 : 30))) {
+        _wxAsked[title] = DateTime.now();
+        final isp = await _wxIsp();
+        if (isp.isNotEmpty && link == Link.idle) {
+          detail = isp;
+          store.opts['isp'] = <String, dynamic>{...?saved, title: isp};
+          await saveAccounts();
+        }
+      }
+    } else if (online) {
+      title = 'Mobile Network';
+      detail = network.startsWith('Mobile: ') ? network.substring(8) : '';
+    }
+    if (title != netTitle || detail != netDetail) {
+      netTitle = title;
+      netDetail = detail;
+      notifyListeners();
+    }
+  }
+
+  Future<String> _wxIsp() async {
+    for (final url in const ['https://ipwho.is/', 'https://ipinfo.io/json']) {
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final res = await (await client.getUrl(Uri.parse(url))).close().timeout(const Duration(seconds: 8));
+        final data = jsonDecode(await res.transform(utf8.decoder).join().timeout(const Duration(seconds: 8)));
+        if (data is! Map) continue;
+        final conn = data['connection'];
+        var name = '${(conn is Map ? conn['isp'] : data['org']) ?? ''}';
+        name = name.replaceFirst(RegExp(r'^AS\d+\s+'), '').trim();
+        final low = name.toLowerCase();
+        if (low.contains('telecommunication company') || low.contains('iran telecom')) return 'TCI';
+        if (name.isNotEmpty) return name;
+      } catch (e) {
+        _log('isp: $e');
+      } finally {
+        client.close(force: true);
+      }
+    }
+    return '';
+  }
+
+  Future<void> refreshServers() async {''')
+
+_c = (M / C).read_text(encoding="utf-8")
+if "import 'dart:convert';" not in _c:
+    (M / C).write_text("import 'dart:convert';\n" + _c if not _c.startswith(("//", "library")) else _c.replace("import ", "import 'dart:convert';\nimport ", 1), encoding="utf-8")
+
+sub("lib/ui/home_page.dart", r'''                Text(app.network.isEmpty ? 'Network' : app.network,
+                    overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),''', r'''                Text(app.netTitle, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                if (app.netDetail.isNotEmpty)
+                  Text(app.netDetail,
+                      overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.grey)),''')
+
 print("Wind X changes applied")
