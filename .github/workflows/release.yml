@@ -131,7 +131,7 @@ jobs:
             --dart-define "APP_VERSION=$version" --dart-define "APP_REPO=$GITHUB_REPOSITORY"
           mkdir out
           for abi in arm64-v8a armeabi-v7a; do
-            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "out/Wind X-android-$abi.apk"
+            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "out/WindX-android-$abi.apk"
           done
 
       - uses: actions/upload-artifact@v7
@@ -151,7 +151,7 @@ jobs:
           merge-multiple: true
 
       - name: Checksums
-        run: cd files && sha256sum WindBro-* > SHA256SUMS.txt
+        run: cd files && sha256sum Wind* > SHA256SUMS.txt
 
       
       - name: Publish
