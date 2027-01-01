@@ -1350,10 +1350,84 @@ sub("lib/engine.dart", "var hosts = await resolveHosts(hostnames);",
     "var hosts = await wxResolve(hostnames, opts, () => resolveHosts(hostnames));")
 sub(C, "    final o = store.opts;\n", "    final o = store.opts;\n    o['ipCache'] ??= <String, dynamic>{};\n")
 
+# --- keep every address that resolved (e.g. the ping test on Wi-Fi) for use on mobile data ---
+(M / "lib/core/ipstore.dart").write_text(r"""import 'dart:convert';
+import 'dart:io';
+
+// not in code_cache, which Android empties on every app update
+final File _file = File('${Directory.systemTemp.parent.path}/wx_ips.json');
+Map<String, dynamic>? _map;
+
+Map<String, dynamic> _load() {
+  if (_map != null) return _map!;
+  try {
+    return _map = jsonDecode(_file.readAsStringSync()) as Map<String, dynamic>;
+  } catch (_) {
+    return _map = <String, dynamic>{};
+  }
+}
+
+Future<String?> remembered(String host, Future<String?> Function() live) async {
+  String? ip;
+  try {
+    ip = await live();
+  } catch (_) {}
+  final map = _load();
+  if (ip == null || ip.isEmpty || ip.startsWith('10.10.34.')) return map[host] as String?;
+  if (map[host] != ip) {
+    map[host] = ip;
+    try {
+      _file.writeAsStringSync(jsonEncode(map));
+    } catch (_) {}
+  }
+  return ip;
+}
+""", encoding="utf-8")
+_p = M / "lib/core/netfix.dart"
+_s = _p.read_text(encoding="utf-8")
+_m = re.search(r"^Future<String\?>\s+lookup\(([^)\[{]*)\)", _s, re.M)
+assert _m, "lookup() in netfix.dart looks different: send mobile/lib/core/netfix.dart"
+_params = [p.strip() for p in _m.group(1).split(",") if p.strip()]
+_names = [p.split()[-1] for p in _params]
+_wrap = ("Future<String?> lookup(%s) =>\n    remembered(%s, () => _lookupLive(%s));\n\n"
+         % (", ".join(_params), _names[0], ", ".join(_names)))
+_s = _s[:_m.start()] + _wrap + _s[_m.start():].replace("lookup(", "_lookupLive(", 1)
+_p.write_text("import 'ipstore.dart';\n" + _s, encoding="utf-8")
+
+# --- resolve every server now, on the build machine, and ship the addresses inside the app ---
+import json, socket
+from concurrent.futures import ThreadPoolExecutor
+_T = """fi:10,20,21 fr:24,25,26,28,29,30,31,35 ge:2,3 de:31,32,33,34,35,45,46,47 gr:9,10 gt:1,2 hk:6,10,13,15 hu:4,5
+is:2,3 in:19,22,23,24,26 id:9,10,11,15,16,17 ie:10,11,12 il:5,6,7 it:9,10,14,15,16 jp:9,10,11,12 ke:2,3 lv:15,16 lt:8,9
+lu:6,7 my:14,15 mx:12,13 md:3,4 nl:38,44,45,48,49 nz:3,4 ng:1,2 mk:3,4,5 no:13,18,19,20 pa:1,2 py:1,2 pe:4,5 ph:6,7
+pl:7,8,9,10,11 pt:4,5 ro:15,20,21,22 ru:29,30 rs:5,6 sg:7,8,10,11,12,20 sk:5,6 si:2 za:1,3,4,6,8,11,12 kr:10,11
+es:6,7,8,9 se:5,6,7,8,9,10 ch:17,18,19,20,21,23,24,29 tw:3,4,5,6 th:16,17,18,19 tr:22,23 ua:12,13 ae:4,5
+uk:21,22,36,44,45,46,47,51,52,54,56,57,58,59 uy:1,2 vn:5,6,7 be:7,8 cz:7,8,9,10 dk:6,7 ec:2,3 sv:1,2 ee:10,11 aq:1,5
+us-central:97,98,106,107,108,111,112,114,115,118,119,120,121,128,150,151,158,162,163
+us-east:79,98,110,113,115,120,123,124,128,129,131,132,133,134,135,136,141,142,143,144,145,148,149,151,152,153,154,156,157,160,161,173,174,175,176,180,181,186,187,191,192,193,194,195,196,197,198,200,202
+us-west:50,51,77,78,79,80,81,82,83,85,86,87,89,90,91,92,93,96,97,98,99,101,102"""
+_hosts = ["%s-%03d.totallyacdn.com" % (c, int(n)) for c, ns in (x.split(":") for x in _T.split()) for n in ns.split(",")]
+def _ip(h):
+    try:
+        ip = socket.gethostbyname(h)
+    except OSError:
+        return h, None
+    return h, None if ip.startswith("10.10.34.") else ip
+with ThreadPoolExecutor(32) as ex:
+    _ips = {h: ip for h, ip in ex.map(_ip, _hosts) if ip}
+print(f"server addresses baked in: {len(_ips)} of {len(_hosts)}")
+assert len(_ips) > len(_hosts) // 2, "DNS is filtered on this machine: run apply.py with a VPN on"
+_f = M / "lib/core/ipstore.dart"
+_d = _f.read_text(encoding="utf-8")
+_d = _d.replace("return map[host] as String?;", "return (map[host] ?? _baked[host]) as String?;")
+_f.write_text(_d + "\nconst Map<String, String> _baked = " + json.dumps(_ips) + ";\n", encoding="utf-8")
+
 # --- app version: raise this for every new release ---
 VERSION = "1.2.0"
 _a, _b, _c = (int(n) for n in VERSION.split("."))
-CODE = _a * 10000 + _b * 100 + _c
+# rises with every GitHub run, and starts above every code shipped before
+import os
+CODE = 30000 + int(os.environ.get("GITHUB_RUN_NUMBER", "0"))
 _hits = 0
 for p in (M / "lib").rglob("*.dart"):
     s = p.read_text(encoding="utf-8")
