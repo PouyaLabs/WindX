@@ -1392,7 +1392,10 @@ _names = [p.split()[-1] for p in _params]
 _wrap = ("Future<String?> lookup(%s) =>\n    remembered(%s, () => _lookupLive(%s));\n\n"
          % (", ".join(_params), _names[0], ", ".join(_names)))
 _s = _s[:_m.start()] + _wrap + _s[_m.start():].replace("lookup(", "_lookupLive(", 1)
-_p.write_text("import 'ipstore.dart';\n" + _s, encoding="utf-8")
+# an import has to come after "library" and before the other declarations
+_at = re.search(r"^import ", _s, re.M)
+assert _at, "no import line in netfix.dart"
+_p.write_text(_s[:_at.start()] + "import 'ipstore.dart';\n" + _s[_at.start():], encoding="utf-8")
 
 # --- resolve every server now, on the build machine, and ship the addresses inside the app ---
 import json, socket
@@ -1424,6 +1427,10 @@ _f.write_text(_d + "\nconst Map<String, String> _baked = " + json.dumps(_ips) + 
 
 # --- app version: raise this for every new release ---
 VERSION = "1.2.0"
+# a release build takes its version from the tag, so the update check matches
+import os
+if os.environ.get("GITHUB_REF", "").startswith("refs/tags/v"):
+    VERSION = os.environ["GITHUB_REF_NAME"][1:].split("-")[0]
 _a, _b, _c = (int(n) for n in VERSION.split("."))
 # rises with every GitHub run, and starts above every code shipped before
 import os
