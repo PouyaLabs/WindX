@@ -1397,6 +1397,183 @@ _at = re.search(r"^import ", _s, re.M)
 assert _at, "no import line in netfix.dart"
 _p.write_text(_s[:_at.start()] + "import 'ipstore.dart';\n" + _s[_at.start():], encoding="utf-8")
 
+# --- 1.2.2: one server only, Network Options page, short descriptions, update box ---
+E, XP, SP, HP, SH = ("lib/engine.dart", "lib/ui/extra_pages.dart", "lib/ui/settings_page.dart",
+                     "lib/ui/home_page.dart", "lib/ui/shell.dart")
+# never move to another city, and use a single host of the chosen one
+cut(C, "  Future<bool> _connectWithFailover(", "  /// Two failed probes in a row", """  Future<bool> _connectWithFailover(Server first, ProxyCreds creds, {bool skipFirst = false}) async {
+    if (skipFirst) return false;
+    return _connect(first, creds);
+  }
+
+""")
+sub(E, "    final pins = <String, String>{};", """    // one server only: the first that answers, no automatic switching
+    if (hosts.length > 1) {
+      var chosen = hosts.first;
+      for (final h in hosts) {
+        try {
+          (await Socket.connect(h.address, 443, timeout: const Duration(seconds: 4))).destroy();
+          chosen = h;
+          break;
+        } catch (_) {}
+      }
+      hosts = [chosen];
+    }
+    final pins = <String, String>{};""")
+_e = (M / E).read_text(encoding="utf-8")
+if "import 'dart:io'" not in _e:
+    sub(E, "import 'dart:convert';", "import 'dart:convert';\nimport 'dart:io' show Socket;")
+# Connection page
+sub(XP, "title: const Text('Prevent disconnecting'),",
+        "title: const Text('Keep connection alive'),\n                        subtitle: const Text('Sends a tiny request every minute'),")
+sub(XP, "subtitle: Text(app.network.isEmpty ? 'Unknown network' : app.network),",
+        "subtitle: Text('Check if this network can connect\\n${app.network.isEmpty ? 'Unknown network' : app.network}'),")
+cut(XP, "                  if (app.profiles.isNotEmpty)\n", "                ]));\n      });\n}", "")
+sub(XP, "                children: [\n                  _card([\n                    ListTile(\n                        leading: Icon(Icons.circle,",
+"""                children: [
+                  _card([
+                    ListTile(
+                        leading: const Icon(Icons.wifi_rounded),
+                        title: const Text('Network Options'),
+                        subtitle: const Text('Settings saved for each network'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.push(context,
+                            MaterialPageRoute<void>(builder: (_) => NetworkPage(app: app))))
+                  ]),
+                  _card([
+                    ListTile(
+                        leading: Icon(Icons.circle,""")
+def _note(anchor, text):
+    sub(XP, anchor, "const Padding(padding: EdgeInsets.fromLTRB(16, 0, 16, 8), child: Align(alignment: Alignment.centerLeft, "
+        "child: Text('%s', style: TextStyle(fontSize: 12, color: Colors.grey)))),\n                    %s" % (text, anchor))
+# each note goes above the setting that follows the one it describes
+_note("_choice(\n                        'TLS fingerprint',", "Helps get past network filtering")
+sub(XP, "(v) => app.setOpt('fp', v)),\n", "(v) => app.setOpt('fp', v)),\n                    const Text('Look like a common browser', style: TextStyle(fontSize: 12, color: Colors.grey)),\n")
+sub(XP, "(v) => app.setOpt('dnsMode', v)),\n", "(v) => app.setOpt('dnsMode', v)),\n                    const Text('Finds website addresses', style: TextStyle(fontSize: 12, color: Colors.grey)),\n")
+sub(XP, "(v) => app.setOpt('decoy', v)),\n", "(v) => app.setOpt('decoy', v)),\n                    const Text('Extra traffic for disguise, uses data', style: TextStyle(fontSize: 12, color: Colors.grey)),\n")
+sub(XP, "class SplitPage extends StatefulWidget {", """class NetworkPage extends StatelessWidget {
+  const NetworkPage({super.key, required this.app});
+  final AppController app;
+
+  Widget _head(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+      child: Text(text, style: const TextStyle(color: Colors.grey, letterSpacing: 2)));
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+      listenable: app,
+      builder: (context, _) {
+        final others = [for (final n in app.profiles.keys) if (n != app.network) n];
+        return Scaffold(
+            appBar: AppBar(title: const Text('Network Options')),
+            body: ListView(padding: const EdgeInsets.all(16), children: [
+              const Card(
+                  child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('Connection settings are saved for each network and restored when you use it again.'))),
+              _head('CURRENT NETWORK'),
+              ListTile(title: Text(app.network.isEmpty ? 'Unknown network' : app.network)),
+              _head('OTHER NETWORKS'),
+              if (others.isEmpty) const ListTile(title: Text('None yet')),
+              for (final name in others)
+                ListTile(
+                    title: Text(name),
+                    trailing: IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () => app.dropProfile(name))),
+            ]));
+      });
+}
+
+class SplitPage extends StatefulWidget {""")
+
+# Settings page
+sub(SP, "            ('Connection', Icons", "            ('Connection', 'Censorship, DNS and keep-alive', Icons")
+sub(SP, "            ('Split tunnel', Icons", "            ('Split tunnel', 'Choose which apps use the VPN', Icons")
+sub(SP, "for (final (title, icon, page) in [", "for (final (title, about, icon, page) in [")
+sub(SP, "title: Text(title),\n", "title: Text(title),\n                subtitle: Text(about),\n")
+sub(SP, "subtitle: const Text('Check for a newer one'),",
+        "subtitle: Text(app.downloading != null\n                  ? 'Downloading ${(app.downloading! * 100).round()}%'\n                  : app.update != null\n                      ? 'Tap to install ${app.update!.version}'\n                      : 'Check for a newer one'),")
+sub(SP, "final found = await app.checkUpdate();", "if (app.update != null) {\n                  await app.installUpdate();\n                  return;\n                }\n                final found = await app.checkUpdate();")
+sub(SP, "'Open Home to install it.'", "'Update found. Tap again to install.'")
+
+# Home: the update box sits under Download / Upload and starts the download in Settings
+cut(HP, "        if (app.update != null)\n", "        const SizedBox(height: 40),", "")
+sub(HP, "            Expanded(child: _speedCell('Upload', _speed(app.upSpeed), muted)),\n          ]),\n        ),\n        const Divider(),\n",
+        "            Expanded(child: _speedCell('Upload', _speed(app.upSpeed), muted)),\n          ]),\n        ),\n        const Divider(),\n        if (app.update != null)\n          Padding(\n            padding: const EdgeInsets.only(top: 12),\n            child: UpdatePanel(app: app, onUpdate: onUpdate),\n          ),\n")
+sub(HP, "required this.onAccounts});", "required this.onAccounts, required this.onUpdate});")
+sub(HP, "final VoidCallback onServers, onAccounts;", "final VoidCallback onServers, onAccounts, onUpdate;")
+sub(HP, "const UpdatePanel({super.key, required this.app});\n  final AppController app;",
+        "const UpdatePanel({super.key, required this.app, required this.onUpdate});\n  final AppController app;\n  final VoidCallback onUpdate;")
+sub(HP, "'Version ${app.update!.version} is available'", "'New update available: ${app.update!.version}'")
+sub(HP, "progress == null ? app.installUpdate : null", "progress == null ? onUpdate : null")
+sub(SH, "onAccounts: () => _go(2)),", "onAccounts: () => _go(2), onUpdate: () {\n        _go(3);\n        app.installUpdate();\n      }),")
+
+# --- updates never need the VPN: direct, then with the TLS hello split ---
+U = "lib/core/updater.dart"
+sub(U, "return attempt('PROXY 127.0.0.1:$proxyPort');",
+       "final port = await fragmentPort('both');\n    return attempt('PROXY 127.0.0.1:$port');")
+sub(U, "/// Runs [body] directly, then through the tunnel's local listener if that fails.",
+       "/// Runs [body] directly, then with the TLS hello split if that fails. No VPN needed.")
+_u = (M / U).read_text(encoding="utf-8")
+if "netfix.dart" not in _u:
+    _at = re.search(r"^import ", _u, re.M).start()
+    (M / U).write_text(_u[:_at] + "import 'netfix.dart';\n" + _u[_at:], encoding="utf-8")
+
+# --- update box: green "Update now", grey "Later" under it ---
+sub(C, "  /// True if a newer version is waiting.\n", """  bool updateLater = false;
+  void later() {
+    updateLater = true;
+    notifyListeners();
+  }
+
+  /// True if a newer version is waiting.
+""")
+sub(HP, "        if (app.update != null)\n", "        if (app.update != null && !app.updateLater)\n")
+cut(HP, "    return Panel(\n      highlight: true,", "class _Uptime", """    return Panel(
+      highlight: true,
+      padding: 16,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('New update available: ${app.update!.version}',
+            textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.w600)),
+        const SizedBox(height: 14),
+        FilledButton(
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF7EE8DC), foregroundColor: Colors.black),
+            onPressed: progress == null ? onUpdate : null,
+            child: Text(progress == null ? 'Update now' : 'Downloading ${(progress * 100).round()}%')),
+        if (progress == null) ...[
+          const SizedBox(height: 4),
+          TextButton(
+              onPressed: app.later,
+              child: const Text('Later', style: TextStyle(color: Colors.grey))),
+        ],
+      ]),
+    );
+  }
+}
+
+""")
+
+# --- every description: same style, left aligned, with space under it ---
+_x = (M / XP).read_text(encoding="utf-8")
+_x = re.sub(r"const Padding\(padding: EdgeInsets\.fromLTRB\(16, 0, 16, 8\), child: Align\(alignment: Alignment\.centerLeft, child: Text\(('[^']*'), style: TextStyle\(fontSize: 12, color: Colors\.grey\)\)\)\),", r"const _About(\1),", _x)
+_x = re.sub(r"const Text\(('[^']*'), style: TextStyle\(fontSize: 12, color: Colors\.grey\)\),", r"const _About(\1),", _x)
+_x += """
+class _About extends StatelessWidget {
+  const _About(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
+      child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(text, style: const TextStyle(fontSize: 12, color: Colors.grey))));
+}
+"""
+(M / XP).write_text(_x, encoding="utf-8")
+
 # --- resolve every server now, on the build machine, and ship the addresses inside the app ---
 import json, socket
 from concurrent.futures import ThreadPoolExecutor
@@ -1426,7 +1603,7 @@ _d = _d.replace("return map[host] as String?;", "return (map[host] ?? _baked[hos
 _f.write_text(_d + "\nconst Map<String, String> _baked = " + json.dumps(_ips) + ";\n", encoding="utf-8")
 
 # --- app version: raise this for every new release ---
-VERSION = "1.2.0"
+VERSION = "1.2.2"
 # a release build takes its version from the tag, so the update check matches
 import os
 if os.environ.get("GITHUB_REF", "").startswith("refs/tags/v"):
